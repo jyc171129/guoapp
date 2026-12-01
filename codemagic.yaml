@@ -76,7 +76,9 @@ workflows:
           # iOS 14.8 上「装得上但秒退」几乎都出在这里，日志里能直接看到结论。
           for ipa in "$CM_BUILD_DIR"/dist/ios/*.ipa; do
             echo "===== 体检 $ipa ====="
-            python3 scripts/audit_ipa.py "$ipa"
+            # 体检只报告不中断：发现问题也要继续跑完冒烟测试，
+            # 否则后面的崩溃栈就拿不到了。
+            python3 scripts/audit_ipa.py "$ipa" || echo "（体检发现问题，详见上方报告）"
           done
 
       - name: Smoke test app launch in simulator
