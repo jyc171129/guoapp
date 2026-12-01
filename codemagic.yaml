@@ -1,0 +1,45 @@
+workflows:
+  ios-14-8:
+    name: Build iOS 14.8 unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 180
+    environment:
+      flutter: 3.44.0
+      xcode: 16.2
+      cocoapods: default
+    cache:
+      cache_paths:
+        - $HOME/.pub-cache
+        - $HOME/Library/Caches/CocoaPods
+        - $HOME/toolchain
+    scripts:
+      - name: Install native build tools
+        script: |
+          set -e
+          brew install meson ninja cmake pkgconf || true
+          echo "meson:   $(meson --version)"
+          echo "ninja:   $(ninja --version)"
+          echo "cmake:   $(cmake --version | head -1)"
+          echo "pkgconf: $(pkgconf --version)"
+          echo "xcode:   $(xcodebuild -version | tr '\n' ' ')"
+      - name: Build unsigned IPA
+        script: |
+          set -e
+
+          # Go 1.26.10 是 go.mod 的硬性要求，装到用户目录，不覆盖系统 Go
+          mkdir -p "$HOME/toolchain"
+          if [ ! -x "$HOME/toolchain/go/bin/go" ]; then
+            echo "Downloading Go 1.26.10 ..."
+            curl -fsSL "https://dl.google.com/go/go1.26.10.darwin-arm64.tar.gz" -o /tmp/go.tgz
+            tar -C "$HOME/toolchain" -xzf /tmp/go.tgz
+          fi
+          export PATH="$HOME/toolchain/go/bin:$PATH"
+          export GOTOOLCHAIN=local
+          export GOPROXY="https://proxy.golang.org,direct"
+          export GOSUMDB="sum.golang.org"
+          unset GONOSUMDB GONOSUMCHECK GOFLAGS || true
+          echo "Go: $(go version)"
+
+          python3 scripts/build_ios.py
+    artifacts:
+      - dist/ios/*.ipa

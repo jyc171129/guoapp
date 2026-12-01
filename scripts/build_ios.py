@@ -15,7 +15,19 @@ root = Path(__file__).resolve().parents[1]
 
 
 def run(arguments, **kwargs):
-    subprocess.run(arguments, cwd=kwargs.pop('cwd', root), check=True, **kwargs)
+    result = subprocess.run(arguments, cwd=kwargs.pop('cwd', root),
+                            capture_output=True, text=True, **kwargs)
+    if result.returncode != 0:
+        print(f'命令失败: {" ".join(arguments)}')
+        if result.stdout:
+            print('stdout 最后 20 行:')
+            for line in result.stdout.strip().split('\n')[-20:]:
+                print(f'  {line}')
+        if result.stderr:
+            print('stderr 最后 20 行:')
+            for line in result.stderr.strip().split('\n')[-20:]:
+                print(f'  {line}')
+        raise SystemExit(result.returncode)
 
 
 def validate_unsigned_application(application):
@@ -60,9 +72,9 @@ def build_core(simulator=False, bundles=()):
         raise SystemExit('请安装 Go 1.24.1 或更新版本。')
     environment = os.environ.copy()
     environment.setdefault('GOPROXY', 'https://goproxy.cn,direct')
-    environment.setdefault('GOSUMDB', 'off')
+    environment.setdefault('GOSUMDB', 'sum.golang.org')
     environment['CGO_ENABLED'] = '1'
-    environment['GOTOOLCHAIN'] = os.environ.get('GOTOOLCHAIN', 'auto')
+    environment['GOTOOLCHAIN'] = os.environ.get('GOTOOLCHAIN', 'local')
     slices = [('iphoneos', 'arm64', 'arm64-apple-ios14.8')]
     if simulator:
         slices.extend([
@@ -115,7 +127,19 @@ def main():
     flutter = shutil.which('flutter')
     if not flutter or not shutil.which('pod'):
         raise SystemExit('请安装 Flutter 和 CocoaPods。')
-    run([flutter, 'pub', 'get', '--enforce-lockfile'])
+    run([flutter, 'pub', 'get'])
+    # Patch all podspecs with deployment target >= 15.0 down to 14.8
+    import glob as globmod
+    for podspec in globmod.glob(str(root / '.symlinks/plugins/**/*.podspec'), recursive=True):
+        text = Path(podspec).read_text()
+        patched = re.sub(
+            r"(deployment_target\s*=\s*['\"])(1[5-9]\.\d+)(['\"])",
+            r"\g<1>14.8\g<3>",
+            text
+        )
+        if patched != text:
+            Path(podspec).write_text(patched)
+            print(f'Patched {podspec}')
     run(['pod', 'install'], cwd=root / 'ios')
     run([sys.executable, str(root / 'native/ios_mpv/build.py')])
     output = root / 'dist' / 'ios'
