@@ -1321,6 +1321,8 @@ const englishTexts = <String, String>{
   '第 {0} 集的音轨有无状态和其余集不同，无法无损合并。请分开选择格式相同的集，或删除后重新下载这些集。':
       'Episode {0} differs from the others in whether it has an audio track and can\'t be merged losslessly. Select episodes with the same format, or delete and re-download them.',
   '翻译站源内容': 'Translate source content',
+  '当前设备系统版本不支持设备端翻译':
+      'On-device translation is not supported on this device system version',
   '在标题和简介下方显示设备端翻译，首次开启需下载约 30 MB 翻译模型':
       'Shows on-device translations under titles and synopses. The first time downloads a translation model of about 30 MB',
   '翻译模型下载失败，请检查网络后重试':

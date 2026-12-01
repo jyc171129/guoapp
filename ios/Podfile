@@ -35,6 +35,20 @@ post_install do |installer|
     target.build_configurations.each do |configuration|
       configuration.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '14.8'
       configuration.build_settings['ENABLE_BITCODE'] = 'NO'
+      # iOS 14.8 适配：系统 Swift 运行时只存在于 /usr/lib/swift。动态 framework
+      # （media_kit_video / file_picker_darwin / video_player_avfoundation ...）
+      # 若缺少该搜索路径，运行时会报
+      #   dyld: Library not loaded: @rpath/libswiftCore.dylib
+      # 直接导致 App 启动即崩。$(inherited) 保留 CocoaPods 默认的
+      # @executable_path/Frameworks 与 @loader_path/Frameworks。
+      rpaths = Array(configuration.build_settings['LD_RUNPATH_SEARCH_PATHS'])
+      rpaths = [rpaths] unless rpaths.is_a?(Array)
+      rpaths = rpaths.map(&:to_s)
+      ['$(inherited)', '@executable_path/Frameworks', '@loader_path/Frameworks',
+       '/usr/lib/swift'].each do |entry|
+        rpaths << entry unless rpaths.include?(entry)
+      end
+      configuration.build_settings['LD_RUNPATH_SEARCH_PATHS'] = rpaths
     end
   end
 end

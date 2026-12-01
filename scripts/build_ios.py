@@ -19,13 +19,28 @@ def run(arguments, **kwargs):
                             capture_output=True, text=True, **kwargs)
     if result.returncode != 0:
         print(f'命令失败: {" ".join(arguments)}')
+        combined = (result.stdout or '') + '\n' + (result.stderr or '')
+        # Flutter 的签名诊断会掩盖真正的编译错误，这里把 error/fatal 行单独挑出来
+        markers = ('error:', 'fatal error', 'not supported', 'unsupported',
+                   'failed to', 'cannot be', 'unable to', 'is not defined',
+                   'exception')
+        noise = ('-ferror-limit', 'diagnostics-show-note', 'serialize-diagnostic-file',
+                 '-Werror', 'error-limit=', 'RegisterExecutionPolicyException')
+        hits = [line for line in combined.splitlines()
+                if any(m in line.lower() for m in markers)
+                and not any(n in line for n in noise)]
+        if hits:
+            print(f'--- 关键错误行 ({len(hits)}) ---')
+            for line in hits[-60:]:
+                print(f'  {line.strip()[:400]}')
+            print('--- 关键错误行结束 ---')
         if result.stdout:
-            print('stdout 最后 20 行:')
-            for line in result.stdout.strip().split('\n')[-20:]:
+            print('stdout 最后 80 行:')
+            for line in result.stdout.strip().split('\n')[-80:]:
                 print(f'  {line}')
         if result.stderr:
-            print('stderr 最后 20 行:')
-            for line in result.stderr.strip().split('\n')[-20:]:
+            print('stderr 最后 80 行:')
+            for line in result.stderr.strip().split('\n')[-80:]:
                 print(f'  {line}')
         raise SystemExit(result.returncode)
 
@@ -113,6 +128,42 @@ def build_core(simulator=False, bundles=()):
     run(arguments + ['-output', str(framework)])
 
 
+def build_with_xcodebuild(application):
+    """绕开 Flutter 的 Development Team 前置检查，直接无签名构建 Runner.app。
+
+    `flutter build ios --no-codesign` 在部分 Xcode 版本上仍会因未设置
+    DEVELOPMENT_TEAM 而在准备阶段中止，失败信息却只给出签名提示，
+    掩盖真实原因。这里直接驱动 xcodebuild 并彻底关闭签名。
+    """
+    print('=' * 72)
+    print('flutter build ios 失败，回退到 xcodebuild（完全禁用代码签名）')
+    print('=' * 72)
+    ios = root / 'ios'
+    # 复用 Flutter 已生成的 DerivedData，只重做链接与签名阶段
+    derived = root / 'build' / 'ios'
+    run(['xcodebuild',
+         '-workspace', str(ios / 'Runner.xcworkspace'),
+         '-scheme', 'Runner',
+         '-configuration', 'Release',
+         '-destination', 'generic/platform=iOS',
+         '-derivedDataPath', str(derived),
+         'CODE_SIGNING_ALLOWED=NO',
+         'CODE_SIGNING_REQUIRED=NO',
+         'CODE_SIGN_IDENTITY=',
+         'CODE_SIGN_STYLE=Manual',
+         'DEVELOPMENT_TEAM=',
+         'PROVISIONING_PROFILE_SPECIFIER=',
+         'build'], cwd=ios)
+    built = derived / 'Build' / 'Products' / 'Release-iphoneos' / 'Runner.app'
+    if not built.is_dir():
+        raise SystemExit('xcodebuild 未生成 Runner.app：' + str(built))
+    application.parent.mkdir(parents=True, exist_ok=True)
+    if application.exists():
+        shutil.rmtree(application)
+    shutil.copytree(built, application, symlinks=True)
+    print('xcodebuild 回退构建成功：' + str(application))
+
+
 def main():
     parser = argparse.ArgumentParser(description='构建 iOS 核心和应用')
     parser.add_argument('--core-only', action='store_true')
@@ -128,6 +179,9 @@ def main():
     if not flutter or not shutil.which('pod'):
         raise SystemExit('请安装 Flutter 和 CocoaPods。')
     run([flutter, 'pub', 'get'])
+    # 编译前静态校验 ContentTranslation 的 API 契约（static 成员不得用实例访问）。
+    # 这类错误 Dart 编译器只在打包阶段才报，日志里容易被签名诊断掩盖。
+    run([sys.executable, str(root / 'scripts' / 'check_translation_api.py')])
     # Patch all podspecs with deployment target >= 15.0 down to 14.8
     import glob as globmod
     for podspec in globmod.glob(str(root / '.symlinks/plugins/**/*.podspec'), recursive=True):
@@ -157,8 +211,12 @@ def main():
             shutil.copy2(package, destination)
             artifacts.append(destination)
     else:
-        run([flutter, 'build', 'ios', '--release', '--no-codesign', '--no-pub', *app.flutter_arguments])
         application = root / 'build' / 'ios' / 'iphoneos' / 'Runner.app'
+        try:
+            run([flutter, 'build', 'ios', '--release', '--no-codesign', '--no-pub',
+                 *app.flutter_arguments])
+        except SystemExit:
+            build_with_xcodebuild(application)
         validate_unsigned_application(application)
         symbols = subprocess.check_output(['xcrun', 'nm', '-gU', str(application / 'Runner')], text=True)
         for symbol in ['_DuanjuRequest', '_DuanjuFree']:
@@ -174,6 +232,28 @@ def main():
             ipa.unlink()
         run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', str(payload), str(ipa)])
         validate_package(ipa, 'Payload/Runner.app')
+        # 对成品 IPA 做完整二进制体检：最低系统版本、架构、@rpath 依赖可解析性。
+        # iOS 14.8 上「装得上但秒退」几乎都是这些环节出问题，日志里能直接看到。
+        # --fix 会把高于 14.8 的最低版本用 vtool 降级，然后重新打包。
+        try:
+            run([sys.executable, str(root / 'scripts' / 'audit_ipa.py'), str(ipa)])
+        except SystemExit:
+            print('体检未通过，尝试自动降级最低系统版本后重新打包 ...')
+            shutil.rmtree(payload)
+            shutil.copytree(application, payload / application.name, symlinks=True)
+            repaired = subprocess.run(
+                [sys.executable, str(root / 'scripts' / 'audit_ipa.py'),
+                 '--fix', str(payload / application.name)],
+                capture_output=True, text=True, cwd=root)
+            print(repaired.stdout)
+            if repaired.stderr:
+                print(repaired.stderr)
+            if repaired.returncode != 0:
+                raise SystemExit('IPA 体检未通过且自动降级失败，请查看上方报告。')
+            ipa.unlink()
+            run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', str(payload), str(ipa)])
+            validate_package(ipa, 'Payload/Runner.app')
+            run([sys.executable, str(root / 'scripts' / 'audit_ipa.py'), str(ipa)])
         shutil.rmtree(payload)
         artifacts.append(ipa)
     if not artifacts:

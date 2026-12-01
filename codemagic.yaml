@@ -2,7 +2,7 @@ workflows:
   ios-14-8:
     name: Build iOS 14.8 unsigned IPA
     instance_type: mac_mini_m2
-    max_build_duration: 180
+    max_build_duration: 120
     environment:
       flutter: 3.44.0
       xcode: 16.2
@@ -12,6 +12,7 @@ workflows:
         - $HOME/.pub-cache
         - $HOME/Library/Caches/CocoaPods
         - $HOME/toolchain
+        - $CM_BUILD_DIR/native/build/ios/mpv
     scripts:
       - name: Install native build tools
         script: |
@@ -41,5 +42,57 @@ workflows:
           echo "Go: $(go version)"
 
           python3 scripts/build_ios.py
+
+      - name: Build minimal iOS 14.8 probe app
+        script: |
+          set -e
+          # 最小复现探针：纯 Flutter 模板（Swift AppDelegate + 同一套 Xcode / Flutter），
+          # 部署目标压到 14.8。
+          #   · 探针在 iPhone 14.8 上也秒退  => 工具链问题（Flutter 引擎 / Xcode 16.2）
+          #   · 探针能正常打开              => 问题在主应用的插件/框架，体检报告会指出是谁
+          PROBE="$HOME/probe_app"
+          rm -rf "$PROBE"
+          flutter create --platforms=ios --org com.probe --project-name probe "$PROBE"
+          cd "$PROBE"
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 14.8;/' \
+            ios/Runner.xcodeproj/project.pbxproj
+          sed -i '' "s/platform :ios, '.*'/platform :ios, '14.8'/" ios/Podfile
+          grep -n "IPHONEOS_DEPLOYMENT_TARGET" ios/Runner.xcodeproj/project.pbxproj | head -5
+          flutter pub get
+          flutter build ios --release --no-codesign --no-pub
+          mkdir -p "$CM_BUILD_DIR/dist/ios/Payload"
+          cp -R build/ios/iphoneos/Runner.app "$CM_BUILD_DIR/dist/ios/Payload/"
+          cd "$CM_BUILD_DIR/dist/ios"
+          ditto -c -k --sequesterRsrc --keepParent Payload \
+            "$CM_BUILD_DIR/dist/ios/probe-ios-14.8-unsigned.ipa"
+          rm -rf "$CM_BUILD_DIR/dist/ios/Payload"
+          ls -la "$CM_BUILD_DIR/dist/ios/"
+
+      - name: Audit IPA binaries
+        script: |
+          set -e
+          # 对成品 IPA 做完整二进制体检：最低系统版本 / 架构 / @rpath 依赖可解析性 /
+          # iOS 14.8 是否存在该系统库 / Swift 运行时搜索路径 / Info.plist 能力项。
+          # iOS 14.8 上「装得上但秒退」几乎都出在这里，日志里能直接看到结论。
+          for ipa in "$CM_BUILD_DIR"/dist/ios/*.ipa; do
+            echo "===== 体检 $ipa ====="
+            python3 scripts/audit_ipa.py "$ipa"
+          done
+
+      - name: Smoke test app launch in simulator
+        script: |
+          set -e
+          # 在模拟器里真实启动一次应用，抓崩溃栈。
+          # 模拟器是较新的 iOS，证明不了 14.8 的 dyld 拒绝，但能抓出
+          # 「启动即崩」的代码级问题：符号缺失、插件注册失败、Go runtime 初始化失败。
+          echo "===== 构建模拟器版本 ====="
+          export PATH="$HOME/toolchain/go/bin:$PATH"
+          export GOTOOLCHAIN=local
+          export CGO_ENABLED=1
+          python3 scripts/build_ios.py --simulator || echo "模拟器核心构建跳过"
+          flutter build ios --simulator --debug --no-pub \
+            -t lib/main.dart || echo "模拟器 App 构建失败"
+          echo "===== 启动冒烟测试 ====="
+          python3 scripts/smoke_test_ios.py || echo "冒烟测试未通过（见上方崩溃报告）"
     artifacts:
       - dist/ios/*.ipa

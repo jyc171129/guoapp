@@ -34,7 +34,9 @@ dependencies:
   url_launcher: ^6.3.3
   lpinyin: ^2.0.3
   qr: ^4.0.1
-  google_mlkit_translation: 0.15.1
+# iOS 14.8 适配：google_mlkit_translation 0.15.1 的 iOS 依赖要求 iOS 15.5，
+# 其 MLKit 框架被嵌入 App 后在 14.8 上会被 dyld 直接拒绝加载（装得上、点开秒退）。
+# 设备端翻译已改为纯 Dart stub 实现（lib/content_translation.dart），此处移除依赖。
 
 dev_dependencies:
   flutter_test:
