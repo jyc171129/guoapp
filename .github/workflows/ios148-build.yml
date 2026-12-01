@@ -1,0 +1,41 @@
+name: Build iOS 14.8
+
+# iOS 14.8 适配版构建：仅打未签名 iOS 包，供巨魔等工具安装。
+# 触发方式：向 ios148 分支推送，或手动 dispatch。
+
+on:
+  push:
+    branches: [ios148]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - name: Install libmpv build tools
+        run: brew install meson ninja cmake pkgconf
+      - name: Build unsigned iOS 14.8 package
+        run: python scripts/build_ios.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-14.8-unsigned
+          path: dist/ios/*
+          if-no-files-found: error
+          retention-days: 14
