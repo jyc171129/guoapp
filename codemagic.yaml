@@ -14,6 +14,17 @@ workflows:
         - $HOME/toolchain
         - $CM_BUILD_DIR/native/build/ios/mpv
     scripts:
+      - name: Preflight dependency resolution
+        script: |
+          set -e
+          # 构建前预检：pub 依赖能否在当前工具链下解析。
+          # 背景：上游 lock 是用 Flutter 3.47+（Dart 3.13）生成的，
+          # sdks 段写着 ">=3.13.0"，在 Flutter 3.44.0（Dart 3.12）上
+          # 会让 pub 强制重新求解，然后撞上 qr 等包的 SDK 约束而失败。
+          # 这一步能在几十秒内把问题暴露出来，而不是等到构建十几分钟后。
+          echo "Flutter: $(flutter --version | head -1)"
+          echo "Dart   : $(dart --version 2>&1 | head -1)"
+          python3 scripts/check_dart_sdk_compat.py --dart 3.12.0 --flutter 3.44.0
       - name: Install native build tools
         script: |
           set -e

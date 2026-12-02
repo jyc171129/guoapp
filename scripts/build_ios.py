@@ -178,7 +178,19 @@ def main():
     flutter = shutil.which('flutter')
     if not flutter or not shutil.which('pod'):
         raise SystemExit('请安装 Flutter 和 CocoaPods。')
-    run([flutter, 'pub', 'get'])
+    # pub get 失败最常见的原因是 lock 的 sdks 段与当前工具链不匹配，
+    # 导致 pub 重新求解时撞上某个包的 SDK 约束。失败时先跑兼容性检查，
+    # 把根因直接打出来，省去翻日志猜的时间。
+    try:
+        run([flutter, 'pub', 'get'])
+    except SystemExit:
+        print('\n===== pub get 失败，正在诊断依赖解析 =====', flush=True)
+        try:
+            run([sys.executable, str(root / 'scripts' / 'check_dart_sdk_compat.py')],
+                check=False)
+        except Exception as exc:
+            print('依赖诊断脚本执行失败: %s' % exc)
+        raise
     # 编译前静态校验 ContentTranslation 的 API 契约（static 成员不得用实例访问）。
     # 这类错误 Dart 编译器只在打包阶段才报，日志里容易被签名诊断掩盖。
     run([sys.executable, str(root / 'scripts' / 'check_translation_api.py')])

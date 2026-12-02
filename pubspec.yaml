@@ -33,7 +33,11 @@ dependencies:
   dynamic_color: ^2.1.0
   url_launcher: ^6.3.3
   lpinyin: ^2.0.3
-  qr: ^4.0.1
+  # qr 4.0.1 要求 Dart SDK ^3.13.0，而 Flutter 3.44.0 自带 Dart 3.12.0，
+  # 会导致 pub 版本求解失败（no versions of qr match）。qr 4.0.0 与 4.0.1
+  # 依赖树完全相同（仅 meta ^1.7.0），功能无差异。
+  # 这里必须精确锁定 4.0.0：写成 ^4.0.0 时 pub 仍会优先选 4.0.1 而再次失败。
+  qr: 4.0.0
 # iOS 14.8 适配：google_mlkit_translation 0.15.1 的 iOS 依赖要求 iOS 15.5，
 # 其 MLKit 框架被嵌入 App 后在 14.8 上会被 dyld 直接拒绝加载（装得上、点开秒退）。
 # 设备端翻译已改为纯 Dart stub 实现（lib/content_translation.dart），此处移除依赖。
