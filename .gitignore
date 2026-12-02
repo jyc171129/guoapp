@@ -53,5 +53,8 @@ desktop.ini
 /native/core/bundled/*
 !/native/core/bundled/.gitkeep
 /bundled-modules/
+
+# 真机取证日志（崩溃报告 / syslog），属本地临时产物
+/device-logs/
 # Widget Preview related
 .widget_preview/
