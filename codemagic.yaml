@@ -54,47 +54,78 @@ workflows:
 
           python3 scripts/build_ios.py
 
+      - name: Audit IPA binaries
+        script: |
+          set +e
+          # 对成品 IPA 做完整二进制体检：最低系统版本 / 架构 / @rpath 依赖可解析性 /
+          # iOS 14.8 是否存在该系统库 / Swift 运行时搜索路径 / Info.plist 能力项。
+          # iOS 14.8 上「装得上但秒退」几乎都出在这里，日志里能直接看到结论。
+          #
+          # 这一步排在探针/冒烟之前：诊断步骤一旦失败就跳过后续步骤，
+          # 体检报告是判断「主应用能不能在 14.8 上跑」的第一手依据，不能丢。
+          for ipa in "$CM_BUILD_DIR"/dist/ios/*.ipa; do
+            echo "===== 体检 $ipa ====="
+            python3 scripts/audit_ipa.py "$ipa" || echo "（体检发现问题，详见上方报告）"
+          done
+          exit 0
+
       - name: Build minimal iOS 14.8 probe app
         script: |
-          set -e
           # 最小复现探针：纯 Flutter 模板（Swift AppDelegate + 同一套 Xcode / Flutter），
           # 部署目标压到 14.8。
           #   · 探针在 iPhone 14.8 上也秒退  => 工具链问题（Flutter 引擎 / Xcode 16.2）
           #   · 探针能正常打开              => 问题在主应用的插件/框架，体检报告会指出是谁
+          #
+          # 注意：诊断步骤一律不让 workflow 失败。
+          # 上一次探针因为 flutter create 不生成 Podfile 而失败，
+          # 导致后面的步骤被整段跳过，构建白跑一轮 —— 所以这里所有可能
+          # 失败的地方都做了兜底。
+          set +e
           PROBE="$HOME/probe_app"
           rm -rf "$PROBE"
           flutter create --platforms=ios --org com.probe --project-name probe "$PROBE"
+          if [ ! -d "$PROBE/ios" ]; then
+            echo "!! 探针工程创建失败，跳过探针构建"
+            exit 0
+          fi
           cd "$PROBE"
+
+          # 1) 部署目标压到 14.8（pbxproj 里的三处 + AppFrameworkInfo）
           sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 14.8;/' \
             ios/Runner.xcodeproj/project.pbxproj
-          sed -i '' "s/platform :ios, '.*'/platform :ios, '14.8'/" ios/Podfile
-          grep -n "IPHONEOS_DEPLOYMENT_TARGET" ios/Runner.xcodeproj/project.pbxproj | head -5
-          flutter pub get
-          flutter build ios --release --no-codesign --no-pub
-          mkdir -p "$CM_BUILD_DIR/dist/ios/Payload"
-          cp -R build/ios/iphoneos/Runner.app "$CM_BUILD_DIR/dist/ios/Payload/"
-          cd "$CM_BUILD_DIR/dist/ios"
-          ditto -c -k --sequesterRsrc --keepParent Payload \
-            "$CM_BUILD_DIR/dist/ios/probe-ios-14.8-unsigned.ipa"
-          rm -rf "$CM_BUILD_DIR/dist/ios/Payload"
-          ls -la "$CM_BUILD_DIR/dist/ios/"
+          grep -n "IPHONEOS_DEPLOYMENT_TARGET" ios/Runner.xcodeproj/project.pbxproj | head -6
 
-      - name: Audit IPA binaries
-        script: |
-          set -e
-          # 对成品 IPA 做完整二进制体检：最低系统版本 / 架构 / @rpath 依赖可解析性 /
-          # iOS 14.8 是否存在该系统库 / Swift 运行时搜索路径 / Info.plist 能力项。
-          # iOS 14.8 上「装得上但秒退」几乎都出在这里，日志里能直接看到结论。
-          for ipa in "$CM_BUILD_DIR"/dist/ios/*.ipa; do
-            echo "===== 体检 $ipa ====="
-            # 体检只报告不中断：发现问题也要继续跑完冒烟测试，
-            # 否则后面的崩溃栈就拿不到了。
-            python3 scripts/audit_ipa.py "$ipa" || echo "（体检发现问题，详见上方报告）"
-          done
+          # 2) Podfile：flutter create 的模板不含 Podfile（它由 flutter build 时
+          #    用 Podfile-ios 模板生成），所以这里用脚本生成一份，
+          #    避免 sed 一个不存在的文件导致整个步骤挂掉。
+          python3 scripts/write_probe_podfile.py "$PROBE" || echo "!! 探针 Podfile 生成失败"
+          grep -n "platform :ios" "$PROBE/ios/Podfile" 2>/dev/null || true
+
+          flutter pub get || echo "!! 探针 pub get 失败"
+          flutter build ios --release --no-codesign --no-pub || echo "!! 探针构建失败"
+          if [ -d "$PROBE/build/ios/iphoneos/Runner.app" ]; then
+            mkdir -p "$CM_BUILD_DIR/dist/ios/Payload"
+            cp -R "$PROBE/build/ios/iphoneos/Runner.app" "$CM_BUILD_DIR/dist/ios/Payload/"
+            cd "$CM_BUILD_DIR/dist/ios"
+            rm -f "$CM_BUILD_DIR/dist/ios/probe-ios-14.8-unsigned.ipa"
+            ditto -c -k --sequesterRsrc --keepParent Payload \
+              "$CM_BUILD_DIR/dist/ios/probe-ios-14.8-unsigned.ipa"
+            rm -rf "$CM_BUILD_DIR/dist/ios/Payload"
+            echo "✅ 探针 IPA 已产出"
+          else
+            echo "!! 探针未产出 IPA"
+          fi
+          echo "===== 探针体检 ====="
+          if [ -f "$CM_BUILD_DIR/dist/ios/probe-ios-14.8-unsigned.ipa" ]; then
+            python3 scripts/audit_ipa.py "$CM_BUILD_DIR/dist/ios/probe-ios-14.8-unsigned.ipa" \
+              || echo "（探针体检发现问题，详见上方报告）"
+          fi
+          ls -la "$CM_BUILD_DIR/dist/ios/" 2>/dev/null
+          exit 0
 
       - name: Smoke test app launch in simulator
         script: |
-          set -e
+          set +e
           # 在模拟器里真实启动一次应用，抓崩溃栈。
           # 模拟器是较新的 iOS，证明不了 14.8 的 dyld 拒绝，但能抓出
           # 「启动即崩」的代码级问题：符号缺失、插件注册失败、Go runtime 初始化失败。
@@ -107,5 +138,6 @@ workflows:
             -t lib/main.dart || echo "模拟器 App 构建失败"
           echo "===== 启动冒烟测试 ====="
           python3 scripts/smoke_test_ios.py || echo "冒烟测试未通过（见上方崩溃报告）"
+          exit 0
     artifacts:
       - dist/ios/*.ipa

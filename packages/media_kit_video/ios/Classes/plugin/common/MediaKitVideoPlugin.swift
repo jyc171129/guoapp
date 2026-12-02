@@ -19,6 +19,15 @@ public class MediaKitVideoPlugin: NSObject, FlutterPlugin {
       utils: utils
     )
     registrar.addMethodCallDelegate(instance, channel: channel)
+    // iOS 14.8 适配：整段画中画实现只在 GUOAPP_PIP_IOS15 宏下编译。
+    //
+    // 原因：@available / #available 只保护运行时执行路径，不会让链接期变成
+    // 弱引用。只要这段代码被编译进二进制，AVPictureInPictureController
+    // ContentSource（iOS 15.0+）的强符号引用就会写进 framework 的符号表，
+    // iOS 14.8 上 dyld 找不到该类，直接终止进程 —— 装得上、点开秒退。
+    //
+    // 画中画在 iOS 14.8 上系统本就不支持，屏蔽后功能无损失。
+    #if GUOAPP_PIP_IOS15
     if #available(iOS 15.0, *) {
       let pipChannel = FlutterMethodChannel(name: "duanju/ios_pip", binaryMessenger: binaryMessenger)
       let pip = AVPictureInPictureController.isPictureInPictureSupported()
@@ -72,6 +81,7 @@ public class MediaKitVideoPlugin: NSObject, FlutterPlugin {
         }
       }
     }
+    #endif  // GUOAPP_PIP_IOS15
 
   }
 

@@ -1,4 +1,9 @@
 platform :ios, '14.8'
+
+# iOS 14.8 专用构建：iOS 15+ 才有的系统类（AVPictureInPictureController
+# ContentSource 等）不能出现在 14.8 产物的符号表里，否则 dyld 加载即终止。
+# 设为 true 可恢复 iOS 15+ 的画中画功能（届时部署目标也要 >= 15.0）。
+ENABLE_IOS15_PICTURE_IN_PICTURE = false
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
 
 project 'Runner', {
@@ -35,6 +40,29 @@ post_install do |installer|
     target.build_configurations.each do |configuration|
       configuration.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '14.8'
       configuration.build_settings['ENABLE_BITCODE'] = 'NO'
+      # iOS 14.8 适配：画中画（AVPictureInPictureControllerContentSource，类本身是
+      # iOS 15.0 才引入的）在 14.8 上不能被编译进二进制。
+      #
+      # Swift 的 @available / #available 只保护运行时执行路径，**不会**让链接期
+      # 变成弱引用：只要这段代码被编译进去，那个类的强符号引用就会写进
+      # media_kit_video.framework 的符号表。iOS 14.8 系统里没有这个类，
+      # dyld 在加载阶段找不到就直接终止进程 —— 表现就是「装得上、点开秒退」。
+      #
+      # 所以这里用编译期宏把整段 iOS 15+ 实现隔离掉。只有当部署目标 >= 15.0
+      # 时才定义该宏；iOS 14.8 构建完全不编译这些代码，产物里也就没有那个
+      # 强引用。画中画在 14.8 上系统本就不支持，功能无损失。
+      #
+      # 开关语义：iOS 14.8 构建**不**定义该宏，画中画代码不参与编译。
+      # 需要恢复 iOS 15+ 的画中画时，把下面的常量改成 true 即可。
+      if target.name == 'media_kit_video' && ENABLE_IOS15_PICTURE_IN_PICTURE
+        target.build_configurations.each do |config|
+          conditions = Array(config.build_settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'])
+          conditions = [conditions] unless conditions.is_a?(Array)
+          conditions = conditions.map(&:to_s)
+          conditions << 'GUOAPP_PIP_IOS15' unless conditions.include?('GUOAPP_PIP_IOS15')
+          config.build_settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = conditions
+        end
+      end
       # iOS 14.8 适配：系统 Swift 运行时只存在于 /usr/lib/swift。动态 framework
       # （media_kit_video / file_picker_darwin / video_player_avfoundation ...）
       # 若缺少该搜索路径，运行时会报

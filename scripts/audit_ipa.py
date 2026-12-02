@@ -24,7 +24,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from macho_minos import inspect, is_binary  # noqa: E402
+from macho_symbols import undefined_symbols  # noqa: E402
 from ios148_compat import embedded_library_names, missing_system_library  # noqa: E402
+from ios_class_availability import (  # noqa: E402
+    format_class_reference_problems,
+    unavailable_class_references,
+)
 
 MAX_IOS = (14, 8, 0)
 
@@ -218,6 +223,45 @@ def audit(app_dir, entries, fix=False):
                             % ', '.join(sorted(no_swift_path)))
         else:
             print('  运行路径已包含 /usr/lib/swift，OK')
+
+    # ---- 2c. ObjC 类的强引用检查（iOS 15+ 新类的最隐蔽秒退原因）----
+    # Swift 的 @available / #available 只保护运行时执行路径，不会让链接期
+    # 变成弱引用。只要引用了 iOS 15 新类的代码被编译进二进制，那个类的强
+    # 符号引用就会写进符号表；iOS 14.8 上 dyld 找不到就直接终止进程。
+    print('\n检查 ObjC 类的强引用（iOS 15+ 新类会导致加载即崩）:')
+    strong_classes = {}
+    class_users = {}
+    for rel, full in entries:
+        try:
+            symbols, weak_flags = undefined_symbols(full)
+        except (OSError, struct.error):
+            continue
+        for sym in symbols:
+            # Mach-O 符号表里的 ObjC 类引用形如 _OBJC_CLASS_$_AVAudioSession
+            # （前导下划线是 C 符号的命名空间前缀）。
+            if not sym.startswith('_OBJC_CLASS_$_'):
+                continue
+            cls = sym[len('_OBJC_CLASS_$_'):]
+            if not weak_flags.get(sym):
+                strong_classes[cls] = True
+                class_users.setdefault(cls, set()).add(rel)
+    class_problems = unavailable_class_references(
+        target='14.8', strong_classes=strong_classes)
+    if class_problems:
+        print(format_class_reference_problems(class_problems))
+        for name, _min_ver, _note in class_problems:
+            users = ', '.join(sorted(class_users.get(name, [])))
+            problems.append('强引用 iOS 14.8 不存在的类: %s（被 %s 引用）'
+                            % (name, users))
+    else:
+        print('  OK：未发现对 iOS 14.8 不存在类的强引用')
+    # 把实际出现过的强引用类打出来，方便人工核对
+    if strong_classes:
+        interesting = sorted(
+            c for c in strong_classes
+            if c.startswith(('AV', 'UI', 'PH', 'UT', 'Swift', 'Observation')))
+        if interesting:
+            print('  （参考）强引用的系统类: %s' % ', '.join(interesting[:40]))
 
     # ---- 3. per-binary minos + dependency resolution ----
     print('\n逐个二进制检查:')

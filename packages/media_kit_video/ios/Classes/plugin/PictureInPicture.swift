@@ -2,6 +2,20 @@ import AVKit
 import Flutter
 import UIKit
 
+// iOS 14.8 适配：AVPictureInPictureControllerContentSource 是 iOS 15.0 才引入的类。
+//
+// Swift 的 @available 只保护「运行时执行路径」，**不会**让链接期变成弱引用：
+// 只要这段代码被编译进二进制，AVPictureInPictureControllerContentSource 的
+// 符号引用（强引用）就会写进 media_kit_video.framework 的符号表。iOS 14.8
+// 的系统里根本没有这个类，dyld 在加载阶段找不到它就直接终止进程 ——
+// 表现就是「TrollStore 装得上，点开秒退，界面都来不及显示」。
+//
+// 因此这里用编译期宏把整段 iOS 15+ 实现隔离掉：构建 iOS 14.8 版本时
+// 不定义 GUOAPP_PIP_IOS15，编译器根本不会看到这些类型，产物里也就不会有
+// 那个强引用。画中画在 iOS 14.8 上本来也用不了（系统不支持），
+// 功能层面没有损失。
+#if GUOAPP_PIP_IOS15
+
 @available(iOS 15.0, *)
 final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     AVPictureInPictureSampleBufferPlaybackDelegate {
@@ -236,3 +250,5 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     completionHandler()
   }
 }
+
+#endif  // GUOAPP_PIP_IOS15
