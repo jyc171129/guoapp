@@ -234,6 +234,22 @@ def main():
         for symbol in ['_DuanjuRequest', '_DuanjuFree']:
             if symbol not in symbols:
                 raise SystemExit('iOS 包缺少 FFI 入口：' + symbol)
+        # Go 的 crypto/x509 在 darwin 上用
+        #   //go:cgo_import_dynamic x509_SecTrustCopyCertificateChain ...
+        # 硬引用 SecTrustCopyCertificateChain —— 这是 iOS 15.0 才引入的函数，
+        # 且没有任何运行时可用性检查。符号随 libDuanjuCore.a 静态链接进
+        # Runner 后，iOS 14.8 的 dyld 加载阶段就会终止进程（装得上、点开秒退）。
+        #
+        # 兼容实现在 ios/DuanjuCore/Sources/SecTrustCompat.c。这里断言它确实
+        # 被链接进 Runner 了：`nm -gU` 只列已定义的全局符号，缺了就说明
+        # podspec 的 source_files 没把 .c 编译进去，或者链接时被丢掉了。
+        # 宁可让构建在这里失败，也不要产出一个必闪退的包。
+        if '_SecTrustCopyCertificateChain' not in symbols:
+            raise SystemExit(
+                'iOS 包缺少 SecTrustCopyCertificateChain 兼容实现：'
+                'ios/DuanjuCore/Sources/SecTrustCompat.c 没有被编译进 DuanjuCore，'
+                '请检查 podspec 的 source_files 是否包含 .c 扩展名。'
+            )
         payload = output / 'Payload'
         if payload.exists():
             shutil.rmtree(payload)

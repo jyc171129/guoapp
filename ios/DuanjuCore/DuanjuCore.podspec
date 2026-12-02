@@ -7,7 +7,9 @@ Pod::Spec.new do |spec|
   spec.source = { :path => '.' }
   spec.license = { :type => 'See application repository' }
   spec.ios.deployment_target = '14.8'
-  spec.source_files = 'Sources/**/*.{h,m}'
+  # 含 .c：SecTrustCompat.c 为 iOS 14.8 补上 iOS 15 才有的
+  # SecTrustCopyCertificateChain（Go 的 crypto/x509 硬引用它）。
+  spec.source_files = 'Sources/**/*.{h,m,c}'
   spec.public_header_files = 'Sources/*.h'
   spec.vendored_frameworks = 'DuanjuCore.xcframework'
   spec.static_framework = true

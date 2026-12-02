@@ -207,6 +207,9 @@ def main():
     print('已处理 %d 个 blob' % len(tree_entries))
 
     # 3) 建新 tree / commit
+    if not tree_entries:
+        print('远端内容已是最新，无需推送')
+        return 0
     status, commit_info = request('GET', '%s/git/commits/%s' % (repo_api, base_commit), token)
     base_tree = commit_info['tree']['sha']
     status, tree = request('POST', '%s/git/trees' % repo_api, token, {
